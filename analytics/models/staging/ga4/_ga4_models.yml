@@ -1,0 +1,17 @@
+version: 2
+
+models:
+  - name: stg_events
+    description: "Cleaned GA4 events, one row per event, with key event_params flattened into columns."
+    columns:
+      - name: user_pseudo_id
+        description: "Anonymous visitor identifier."
+        data_tests:
+          - not_null
+      - name: event_ts
+        description: "Event time (UTC), converted from microseconds."
+        data_tests:
+          - not_null
+      - name: event_name
+        data_tests:
+          - not_null
