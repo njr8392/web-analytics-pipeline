@@ -1,0 +1,240 @@
+# Project Notes: Sessionization & Funnel/Retention Pipeline
+
+Working notes for the project. Rough on purpose; clean up into `README.md` later.
+Suggested repo location: `docs/project-notes.md` (or split into `data-notes.md` and `decisions.md`).
+
+*Started: 2026-11-19*
+
+---
+
+## 1. Project goal
+
+Build an end-to-end pipeline on raw event-level web analytics data that:
+
+- Sessionizes events from scratch (30-minute inactivity rule) using SQL window functions
+- Builds funnel conversion, cohort retention, and customer-level metrics
+- Runs unattended: scheduled, tested, monitored, reproducible with one command
+- Demonstrates SQL, Go, and Python skills in a form a reviewer can verify quickly
+
+## 2. Planned architecture
+
+```
+Go `replay`  ->  Cloud Storage bucket  ->  Go `load`  ->  BigQuery raw tables
+     ->  dbt (staging -> intermediate/sessionization -> marts, with tests)
+     ->  Go `check` (freshness / row-count / schema checks)
+     ->  Python analysis (A/B test, retention, etc.)
+Scheduled by Dagster (or Airflow); built and tested via GitHub Actions.
+```
+
+**Language split**
+
+| Layer | Language | Notes |
+|---|---|---|
+| Ingestion, replay, backfill, quality checks | Go | Idempotent loads, goroutine-based backfills |
+| Transformations (staging, sessions, marts) | SQL via dbt | No Python written for dbt itself |
+| Orchestration | Python | Thin DAGs that call the Go binary and `dbt build` |
+| Analysis | Python | Notebook reading from marts |
+
+## 3. Dataset notes
+
+**Source:** `bigquery-public-data.ga4_obfuscated_sample_ecommerce` (Google Merchandise Store GA4 export)
+
+- Date range: 2020-11-01 to 2021-01-31
+- One table per day: `events_YYYYMMDD`; wildcard `events_*` reads all of them
+- Roughly 92 daily tables and about 4.3M events (per a third-party walkthrough; confirm with my own count in Query 1)
+- Each row is one event
+- Data is **obfuscated**: some fields hold placeholder values (`<Other>`, `NULL`, `''`), and internal consistency is limited. Do not over-interpret business findings; say so in the README.
+- `event_timestamp` is in **microseconds** since 1970 (use `TIMESTAMP_MICROS`)
+- Most event details live in the repeated field `event_params` (key/value pairs); flatten with `UNNEST`. One walkthrough found 28 distinct keys on a single day.
+- `user_pseudo_id` is the anonymous visitor ID and the link between events and customers
+- GA4 normally includes a `ga_session_id` parameter. **To verify in the data.** Plan: do NOT use it to build sessions; use it as ground truth to validate my own sessionization and report the match rate.
+
+### Event types: what they mean
+
+*Based on general GA4 behavior; verify against the GA4 docs and my own data.*
+
+Two kinds of events show up:
+
+- **Intentional events**: record something the visitor did. Seen so far: `view_item`, `add_to_cart`, `view_search_results`. Expect others such as `begin_checkout` and `purchase` (confirm they appear).
+- **Automatic measurement events**: collected by GA4 without any specific user action.
+  - `page_view`: fires when a page loads (or the page changes in a single-page app). Carries page URL and title. Usually the most common event.
+  - `user_engagement`: fires when a page was in the foreground and the visitor then leaves it (navigates away, closes the tab, or switches tabs). Carries `engagement_time_msec`, which GA4 uses to decide whether a session counts as "engaged". Several can fire in one visit, which is why there are so many.
+
+**Implications for the pipeline**
+
+- **Funnel:** use intentional events only (`view_item` -> `add_to_cart` -> `begin_checkout` -> `purchase`). Passive events would inflate top-of-funnel counts.
+- **Sessionization (design decision to test):** `user_engagement` can fire after the visitor has stopped interacting, which may push a session's end later or bridge two visits that the 30-minute rule would otherwise split. Plan: build sessions both with and without `user_engagement` events, compare each against `ga_session_id`, and record which matches better in the decisions log.
+- **Time on site:** sum `engagement_time_msec` rather than using session end minus session start.
+
+### Reading nested `event_params` (UNNEST)
+
+Each event row has an `event_params` column holding a *list* of key/value pairs, not a single value. A list inside a cell can't be filtered directly, so `UNNEST(event_params)` turns it into rows, and `AS ep` gives those rows an alias (a nickname; `ep` just means "event param" and could be called anything). Then `ep.key` is the parameter name and `ep.value.<type>_value` is the value.
+
+Values sit in different fields by type: `string_value` for text, `int_value` for whole numbers, and so on. Check which one each parameter uses.
+
+Exploration query (joins one parameter onto each event; `LEFT JOIN` keeps events that lack it):
+
+```sql
+SELECT
+  event_name,
+  COUNT(*) AS events,
+  COUNTIF(ep.key = 'engagement_time_msec') AS with_engagement_time
+FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_20201201`
+LEFT JOIN UNNEST(event_params) AS ep ON ep.key = 'engagement_time_msec'
+GROUP BY 1
+ORDER BY 2 DESC
+```
+
+Pattern for `stg_events` (one value per event, no row multiplication; repeat per parameter):
+
+```sql
+(SELECT value.int_value
+ FROM UNNEST(event_params)
+ WHERE key = 'engagement_time_msec') AS engagement_time_msec
+```
+
+### My observations from the exploratory queries
+
+*Fill these in from what you saw. I did not see your results, so I have left them blank rather than guess.*
+
+- Query 1 (totals): events = ____ , users = ____ , days = ____
+- Query 2 (event types, Dec 1-7, 2020): lots of `page_view` and `user_engagement`; standard ecommerce events also present (`view_item`, `add_to_cart`, `view_search_results`). Top events with counts = ____
+- Query 3 (one buyer's journey): number of events = ____ ; largest gap between events = ____ ; anything surprising = ____
+- Query 4 (event_params keys): keys that look useful for sessions/pages/devices = ____
+
+## 4. Decisions log
+
+Format: date, decision, why, alternatives considered.
+
+**2026-11-19: Use BigQuery free tier (billing enabled) rather than the sandbox**
+- Both give 10 GB active storage and 1 TB of query processing per month.
+- Sandbox tables/partitions expire after 60 days, and some features (DML, streaming, Data Transfer Service) were listed as unavailable in an older Google post. Re-check current docs. dbt incremental models and partitioned loads may need them.
+- Mitigation: set a budget alert in Google Cloud Billing; set `maximum_bytes_billed` in the dbt profile.
+
+**2026-11-19: Keep everything in the US location**
+- The public dataset is in the US; BigQuery cannot join across regions, and load jobs need compatible bucket/dataset locations.
+
+**2026-11-19: Install dbt Core via `pip install dbt-bigquery` (not Fusion / dbt Core 2.0)**
+- Fusion / v2 is a Rust binary with no Python runtime, but BigQuery support was described as preview with some unsupported configs, and most tutorials assume the Python version.
+- Revisit later if there's a reason to switch.
+
+**2026-11-19: Go for the data engineering layer, Python kept small**
+- I know Go well; it is a strong fit for idempotent ingestion, backfills with concurrency, and quality checks, and official Go client libraries exist for BigQuery and Cloud Storage.
+- Python stays for orchestration (Dagster/Airflow are Python-first) and statistical analysis (Go's ecosystem is weak there).
+- Tradeoff: some hiring managers scan for Python; the Python analysis piece and orchestration cover that.
+
+**2026-11-19: Layered dbt structure**
+- `staging` (one model per source, light cleanup), `intermediate` (sessionization), `marts` (sessions, customers, orders, funnel_daily, retention_cohorts).
+- Reason: logic lives in one place; changing the session window from 30 to 20 minutes is a one-line change.
+
+**2026-11-19: Develop on a small date range first**
+- Limit to December 2020 (via a dbt variable) while building, widen later. BigQuery bills on bytes scanned, so `LIMIT` does not reduce cost; filter on `_TABLE_SUFFIX` and select only needed columns.
+
+**2026-11-20: Sessionize from scratch with a 30-minute inactivity rule (`int_events_sessionized`)**
+- Method: `lag()` finds the gap since the user's previous event; a flag marks gaps over 1,800 seconds (or a first event); a running `sum()` of the flags numbers each user's sessions. `session_id` = `user_pseudo_id` + session number.
+- Gap measured in seconds, not minutes, because minute-level `timestamp_diff` truncates (a 30.5-minute gap would count as 30 and not split).
+- `event_name` is a tiebreaker in the ordering so events with identical timestamps sort deterministically.
+- Experiment switch: `--vars '{exclude_user_engagement: true}'` rebuilds the view without `user_engagement` events, to test whether those passive events bridge or extend sessions.
+
+**2026-11-21: Keep `user_engagement` events in sessionization (Variant A is the default)**
+- Compared both variants against GA4's own session IDs (Dec 2020 dev range). See the validation section below for the full table.
+- Including them reproduces 99.96% of GA4 sessions intact (vs 99.87%) and covers all 133,368 GA4 sessions (vs 133,320), at the cost of 44 more merged sessions (1,692 vs 1,648). The share of my sessions that map to exactly one GA4 session is effectively tied (98.72% vs 98.75%).
+- Reasoning: dropping data needs a justification, and the merge-rate difference is too small to provide one. The edge for A is modest on one month of data, so treat it as a preference, not a decisive result.
+- The `exclude_user_engagement` switch stays in the model so the experiment can be rerun on a wider date range.
+
+### Sessionization validation vs GA4's own sessions
+
+Compared my sessions against GA4's (`user_pseudo_id` + `ga_session_id`), December 2020 dev range. Analyses: `compare_sessionization`, `validate_my_sessions`, `validate_ga4_vs_my_sessions`, `inspect_merged_sessions`, `diagnose_ga4_timeout` (all in `analyses/`).
+
+| Measure | A: `user_engagement` included (chosen) | B: excluded |
+|---|---|---|
+| My sessions | 131,719 | 131,833 |
+| GA4 sessions in the comparison | 133,368 | 133,320 |
+| Total-count ratio (my sessions / GA4's 133,368) | 0.9876 | 0.9885 |
+| My sessions with exactly one GA4 ID | 130,027 (98.72%) | 130,185 (98.75%) |
+| My sessions that merged 2+ GA4 sessions | 1,692 (1.28%) | 1,648 (1.25%) |
+| GA4 sessions reproduced intact | 133,309 (99.96%) | 133,145 (99.87%) |
+| GA4 sessions I split into 2+ | 59 | 175 |
+| GA4 ID changes inside my sessions (gap under 30 min) | 2,125 | 1,985 |
+| Gaps over 30 min where GA4 also started a new session | 99.82% (27,355 of 27,404) | 99.39% (27,376 of 27,543) |
+
+Notes on the table:
+- No sessions came back with zero GA4 IDs, so null `ga_session_id` is not driving the gap.
+- Variant B is measured against 133,320 GA4 sessions, not 133,368. The 48 missing are inferred to be GA4 sessions made up only of `user_engagement` events, which vanish when those events are filtered. (Inferred from the count difference, not directly verified.)
+- Total-count ratios alone can hide offsetting errors, so judge by the two clean-match shares.
+
+**Result (Variant A):** about 99.96% of GA4 sessions are reproduced intact, and about 98.7% of my sessions correspond to exactly one GA4 session. Almost all of the disagreement is me merging sessions that GA4 split, not the reverse.
+
+**Is GA4 using a shorter timeout? Probably not.** Share of events where GA4 started a new session, by gap since the user's previous event (Variant A):
+
+| Gap | GA4 split rate |
+|---|---|
+| under 1 min | 0.03% |
+| 1-5 min | 0.6% |
+| 5-10 min | 3.4% |
+| 10-20 min | 7.7% |
+| 20-30 min | 17.9% |
+| over 30 min | 99.8% |
+
+The rate climbs gradually and only jumps past 30 minutes. A shorter fixed timeout would show a sharp jump at that cutoff, so keeping the 30-minute window is consistent with the data. (Rates are not comparable across variants, since removing events changes the gaps.)
+
+**Still unexplained:** why GA4 splits about 1.3% of sessions where a 30-minute rule does not, and why the split rate rises with gap length. Not yet tested:
+- A change of traffic source/campaign. Caveat: the `traffic_source.*` fields in `stg_events` are, as far as I know, the user's first-touch acquisition source, not the current session's, so they cannot show this. Session-level source/medium, if present, would be in `event_params`. Check the schema before building any traffic-source reporting on those columns.
+- Whether the event starting each new GA4 session is `session_start`.
+- My range starts Dec 1, so visits that began Nov 30 are cut at the boundary.
+- (Dropped: "GA4 splits at midnight". I believe that was Universal Analytics behavior, not GA4's. Test whether boundaries cluster at 00:00 UTC before claiming it.)
+
+## 5. Setup progress
+
+**Google Cloud project ID:** `bigquery-analysis-515217` (dbt dataset: `analytics_dev`, location: US)
+
+- [x] Google Cloud project created, BigQuery console working
+- [x] Ran exploratory queries 1-4 against the public GA4 dataset
+- [x] Create `analytics_dev` dataset (location: US)
+- [x] Create project folder + Python virtual environment
+- [x] `pip install dbt-bigquery`
+- [x] Install gcloud CLI; run `gcloud auth application-default login`
+- [x] `dbt init` (BigQuery, oauth method) and `dbt debug` passes
+- [x] `git init`, add `.gitignore` (include `target/`, `logs/`, `.venv/`, any credentials), first commit
+- [x] Declare public dataset as a dbt source
+- [x] Write `stg_events` (flatten needed `event_params`, convert timestamp)
+- [x] Add basic tests (not-null `user_pseudo_id` and `event_timestamp`, accepted event names)
+- [x] Sessionization model (30-minute inactivity, window functions)
+- [x] Validate sessions against `ga_session_id` (session-level check done for both variants; Variant A chosen)
+
+## 6. Edge cases to handle and document
+
+- Sessions that span midnight / batch boundaries
+- Duplicate events
+- Late-arriving data and backfills
+- Bot or abnormal traffic
+- Placeholder values in the obfuscated data
+- Identity stitching (anonymous to logged-in), if the data supports it
+
+## 7. Problems and fixes
+
+*Add entries as they come up: what broke, what I tried, what fixed it.*
+
+| Date | Problem | Cause | Fix |
+|---|---|---|---|
+| 2026-11-19 | `dbt run` failed with "default credentials were not found" | `gcloud auth application-default login` had not been run | Ran it and accepted the consent screen |
+| 2026-11-19 | Traceback ending in `MessageToJson() got an unexpected keyword argument 'including_default_value_fields'` | protobuf 5.x installed; dbt 1.8 expects 4.x. It also masked the real credentials error | `pip install "protobuf<5"` |
+| 2026-11-19 | pip reported dbt-core needs `agate<1.10` but 1.14.2 was installed | Version conflict in the environment (Python 3.8 is old) | `pip install "agate<1.10"`; pinned versions in `requirements.txt` |
+| 2026-11-20 | `dbt test` failed to compile: `{{ ref 'stg_events'}}` | `ref` is a function and needs parentheses | `{{ ref('stg_events') }}` |
+| 2026-11-20 | Parsing error: "test arguments must be a dict, got NoneType" | Stray colon after a test name / indentation in the model YAML; also `tests:` renamed to `data_tests:` in dbt 1.8 | Fixed the YAML and used `data_tests:` |
+| | | | |
+
+## 8. Things to remember
+
+- Never commit credentials, service account keys, or billing details.
+- Commit notes together with the code they describe.
+- Date every entry.
+- Write the polished README last.
+
+## 9. Open questions
+
+- What explains GA4 splitting ~1.3% of sessions that a 30-minute rule keeps together? (traffic-source change? check session-level source params)
+- Does the Variant A vs B result hold on the full Nov-Jan range?
+- Which orchestrator: Dagster or Airflow?
+- Parquet or NDJSON for files written to the bucket?
+- How far to go: stop after batch + CI/CD, or add Terraform / streaming as stretch goals?
