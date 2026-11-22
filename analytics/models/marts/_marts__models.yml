@@ -1,0 +1,60 @@
+version: 2
+
+models:
+  - name: sessions
+    description: >
+      One row per session, built from int_events_sessionized. A new session
+      starts when a user's previous event was more than 30 minutes earlier.
+      Validated against GA4's own session IDs (see project notes).
+    columns:
+      - name: session_id
+        description: "user_pseudo_id plus a per-user session counter. Unique per session."
+        data_tests:
+          - unique
+          - not_null
+      - name: user_pseudo_id
+        description: "Anonymous visitor identifier."
+        data_tests:
+          - not_null
+      - name: user_session_number
+        description: "1 for the user's first session in the loaded date range, 2 for the next, and so on. Not a lifetime count: sessions before the range are not seen."
+      - name: session_start_ts
+        description: "Timestamp (UTC) of the first event in the session."
+        data_tests:
+          - not_null
+      - name: session_end_ts
+        description: "Timestamp (UTC) of the last event in the session."
+      - name: session_date
+        description: "UTC date of the first event in the session."
+      - name: duration_seconds
+        description: "Last event minus first event, in seconds. 0 for single-event sessions."
+      - name: event_count
+        description: "Number of events in the session."
+      - name: page_view_count
+        description: "Number of page_view events in the session."
+      - name: engaged_seconds
+        description: "Sum of engagement_time_msec across all events in the session, in seconds."
+      - name: device_category
+        description: "First non-null device category in the session."
+      - name: country
+        description: "First non-null country in the session."
+      - name: first_touch_source
+        description: "GA4 traffic_source.source. Believed to be the user's first-touch acquisition source, not the session's. Verify before use."
+      - name: first_touch_medium
+        description: "GA4 traffic_source.medium. Same caveat as first_touch_source."
+      - name: reached_view_item
+        description: "True if the session contained a view_item event. Order is not checked."
+      - name: reached_add_to_cart
+        description: "True if the session contained an add_to_cart event. Order is not checked."
+      - name: reached_begin_checkout
+        description: "True if the session contained a begin_checkout event. Order is not checked."
+      - name: reached_add_shipping_info
+        description: "True if the session contained an add_shipping_info event. Order is not checked."
+      - name: reached_add_payment_info
+        description: "True if the session contained an add_payment_info event. Order is not checked."
+      - name: reached_purchase
+        description: "True if the session contained a purchase event. Order is not checked."
+      - name: purchase_event_count
+        description: "Number of purchase events. Not the same as orders if events are duplicated."
+      - name: ga4_session_ids_inside
+        description: "Distinct GA4 ga_session_id values among the session's events. Used to validate sessionization; ideally 1."

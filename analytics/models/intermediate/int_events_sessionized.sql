@@ -1,4 +1,3 @@
-{{ config(materialized='view') }}
 
 -- Sessionization from scratch: a new session starts when a user's previous
 -- event was more than 30 minutes earlier (or there is no previous event).
