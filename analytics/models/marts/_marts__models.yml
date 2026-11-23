@@ -134,3 +134,23 @@ models:
         description: "checkout_sessions / sessions."
       - name: conversion_rate
         description: "purchase_sessions / sessions (session conversion rate)."
+
+  - name: kpi_daily_changes
+    description: >
+      One row per day (all devices) with headline KPIs, the change from the previous
+      day, and anomaly flags. For each metric, a day is flagged when its z-score against
+      the previous 7 days is at least `anomaly_z` in absolute value (default 3.5).
+      Each metric has these columns: <metric>, <metric>_prev_day, <metric>_dod_pct
+      (relative change from the previous day), <metric>_z, and <metric>_flagged.
+      Metrics: sessions, bounce_rate, add_to_cart_rate, checkout_rate, conversion_rate.
+      The first 7 days have no baseline, so their z-scores are null and nothing is flagged.
+    columns:
+      - name: session_date
+        description: "UTC date of the session's first event. One row per date."
+        data_tests:
+          - unique
+          - not_null
+      - name: flagged_metric_count
+        description: "How many of the five metrics are flagged on this day."
+        data_tests:
+          - not_null
