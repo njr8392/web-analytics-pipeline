@@ -58,3 +58,79 @@ models:
         description: "Number of purchase events. Not the same as orders if events are duplicated."
       - name: ga4_session_ids_inside
         description: "Distinct GA4 ga_session_id values among the session's events. Used to validate sessionization; ideally 1."
+
+  - name: funnel_daily
+    description: >
+      Strict ordered purchase funnel by session start date (UTC) and device
+      category. A session counts at a step only if it reached every earlier
+      step in order, starting from view_item. Counts are authoritative; when
+      combining days, sum counts and then divide rather than averaging rates.
+    columns:
+      - name: session_date
+        description: "UTC date of the session's first event."
+        data_tests:
+          - not_null
+      - name: device_category
+        description: "Device category of the session, or '(not set)' when missing."
+        data_tests:
+          - not_null
+      - name: sessions
+        description: "All sessions that started on this date on this device category."
+      - name: viewed_item
+        description: "Sessions with a view_item event (the funnel's first step)."
+      - name: added_to_cart
+        description: "Sessions that added to cart at or after viewing an item."
+      - name: began_checkout
+        description: "Sessions that began checkout at or after adding to cart."
+      - name: added_shipping_info
+        description: "Sessions that added shipping info at or after beginning checkout."
+      - name: added_payment_info
+        description: "Sessions that added payment info at or after shipping info."
+      - name: purchased
+        description: "Sessions with a purchase event at or after payment info. Counts sessions, not orders."
+      - name: view_to_cart_rate
+        description: "added_to_cart / viewed_item for this row."
+      - name: cart_to_checkout_rate
+        description: "began_checkout / added_to_cart for this row."
+      - name: checkout_to_shipping_rate
+        description: "added_shipping_info / began_checkout for this row."
+      - name: shipping_to_payment_rate
+        description: "added_payment_info / added_shipping_info for this row."
+      - name: payment_to_purchase_rate
+        description: "purchased / added_payment_info for this row."
+      - name: view_to_purchase_rate
+        description: "purchased / viewed_item for this row."
+
+  - name: kpi_daily
+    description: >
+      Daily session KPIs by session start date (UTC) and device category, using
+      loose flags from the sessions mart (a step counts if it happened anywhere
+      in the session). Counts are authoritative; sum counts before dividing when
+      combining days. A bounce is a session with exactly one page_view event.
+    columns:
+      - name: session_date
+        description: "UTC date of the session's first event."
+        data_tests:
+          - not_null
+      - name: device_category
+        description: "Device category, or '(not set)' when missing."
+        data_tests:
+          - not_null
+      - name: sessions
+        description: "All sessions on this date and device category."
+      - name: bounced_sessions
+        description: "Sessions with exactly one page_view event. Counts events, so a reload counts as a second view; sessions with zero page_views are not bounces."
+      - name: add_to_cart_sessions
+        description: "Sessions with at least one add_to_cart event."
+      - name: checkout_sessions
+        description: "Sessions with at least one begin_checkout event."
+      - name: purchase_sessions
+        description: "Sessions with at least one purchase event. Counts sessions, not orders."
+      - name: bounce_rate
+        description: "bounced_sessions / sessions."
+      - name: add_to_cart_rate
+        description: "add_to_cart_sessions / sessions."
+      - name: checkout_rate
+        description: "checkout_sessions / sessions."
+      - name: conversion_rate
+        description: "purchase_sessions / sessions (session conversion rate)."

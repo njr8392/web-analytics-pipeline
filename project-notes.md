@@ -184,6 +184,56 @@ The rate climbs gradually and only jumps past 30 minutes. A shorter fixed timeou
 - My range starts Dec 1, so visits that began Nov 30 are cut at the boundary.
 - (Dropped: "GA4 splits at midnight". I believe that was Universal Analytics behavior, not GA4's. Test whether boundaries cluster at 00:00 UTC before claiming it.)
 
+## Marts, KPIs and funnel (built 2026-11-22)
+
+**Models:** `sessions` (one row per session), `int_session_funnel` (in-order step timestamps), `funnel_daily` (strict funnel by date and device), `kpi_daily` (loose KPIs by date and device). Analyses for charting: `summary_kpis`, `summary_funnel`.
+
+**Decisions**
+- **Strict ordered funnel:** a session counts at a step only if it reached all earlier steps in order, starting from `view_item`. Sessions with no `view_item` are excluded. Events with identical timestamps may satisfy the next step (`>=`), because their true order is unknown.
+- **Bounce (project definition, not GA4's):** a session with exactly one `page_view` event. Counts events, so a reload counts as a second view; sessions with zero `page_view` events are not bounces. The GA4-style engaged-session definition was dropped.
+- **KPI rates are loose** (a step counts if it happened anywhere in the session); the funnel is strict. Counts are the source of truth; sum counts before dividing when combining days.
+- **Stopped investigating the funnel gap** once it was broken into two documented causes. The data is a demo store, so the exact cause of the shipping-order quirk is not worth more time. Possible follow-up: relax ordering inside the checkout block.
+
+**Headline KPIs (Dec 1-31, 2020, Variant A sessions)**
+
+| Metric | Value | Definition |
+|---|---|---|
+| Sessions | 131,719 | 30-minute inactivity rule |
+| Bounce rate | 51.9% (68,402) | Exactly one `page_view` event |
+| Add-to-cart rate | 6.4% (8,402) | Sessions with `add_to_cart` |
+| Checkout rate | 3.3% (4,341) | Sessions with `begin_checkout` |
+| Conversion rate | 1.6% (2,112) | Sessions with `purchase` |
+
+**Strict ordered funnel**
+
+| Step | Sessions | % of previous step | % of all sessions |
+|---|---|---|---|
+| All sessions | 131,719 | n/a | 100% |
+| View item | 27,779 | 21.1% | 21.1% |
+| Add to cart | 8,395 | 30.2% | 6.4% |
+| Begin checkout | 3,009 | 35.8% | 2.3% |
+| Add shipping info | 1,757 | 58.4% | 1.3% |
+| Add payment info | 1,367 | 77.8% | 1.0% |
+| Purchase | 1,010 | 73.9% | 0.8% |
+
+- Biggest losses are early: only 30% of item viewers add to cart, and 36% of cart sessions begin checkout. Checkout steps retain 58%, 78%, and 74%.
+- About 3.6% of item-viewing sessions end in a strict purchase (1,010 of 27,779; own calculation).
+- Loose and strict counts nearly agree through add-to-cart (8,402 vs 8,395) and separate at checkout (4,341 loose vs 3,009 strict).
+
+**Why strict purchases (1,010) are fewer than purchase sessions (2,112)**
+
+The strict funnel drops 1,102 purchasing sessions (52%):
+
+| Group | Sessions | Notes |
+|---|---|---|
+| All five checkout steps present, but no valid order | 579 | 564 break at "shipping info after checkout", 6 at "checkout after cart", 9 not seen in the output. Cause not investigated. |
+| Purchase and checkout events, but no `add_to_cart` in the session | 522 | 139 (27%) had an `add_to_cart` in an earlier session (lower bound: data starts Dec 1). Saved-cart theory partly supported; the other 383 are unexplained. |
+| Not accounted for | about 1 | My arithmetic: 1,102 - 579 - 522 |
+
+Every purchasing session shown had a `view_item`, so a missing `view_item` is not the cause. The funnel is reliable for step-to-step drop-off but undercounts purchases. Always report 1,010 (strict) next to 2,112 (any purchase event).
+
+**Still to check:** how many sessions have zero `page_view` events (they stay in the denominator of the bounce rate); if more than a few percent, footnote the 51.9%.
+
 ## 5. Setup progress
 
 **Google Cloud project ID:** `bigquery-analysis-515217` (dbt dataset: `analytics_dev`, location: US)
@@ -201,6 +251,15 @@ The rate climbs gradually and only jumps past 30 minutes. A shorter fixed timeou
 - [x] Add basic tests (not-null `user_pseudo_id` and `event_timestamp`, accepted event names)
 - [x] Sessionization model (30-minute inactivity, window functions)
 - [x] Validate sessions against `ga_session_id` (session-level check done for both variants; Variant A chosen)
+- [x] `sessions` mart + tests
+- [x] Strict funnel (`int_session_funnel`, `funnel_daily`) + tests
+- [x] `kpi_daily` + summary queries
+- [x] First README drafted (needs screenshots)
+- [ ] Zero-page-view check for the bounce rate
+- [ ] Screenshots: funnel chart, `dbt docs` lineage graph
+- [ ] Retention cohorts and `customers` table
+- [ ] Go ingestion tool (`replay`, `load`, `check`, `backfill`)
+- [ ] Orchestration, incremental models, CI/CD
 
 ## 6. Edge cases to handle and document
 
