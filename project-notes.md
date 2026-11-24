@@ -14,7 +14,6 @@ Build an end-to-end pipeline on raw event-level web analytics data that:
 - Sessionizes events from scratch (30-minute inactivity rule) using SQL window functions
 - Builds funnel conversion, cohort retention, and customer-level metrics
 - Runs unattended: scheduled, tested, monitored, reproducible with one command
-- Demonstrates SQL, Go, and Python skills in a form a reviewer can verify quickly
 
 ## 2. Planned architecture
 
@@ -43,7 +42,7 @@ Scheduled by Dagster (or Airflow); built and tested via GitHub Actions.
 - One table per day: `events_YYYYMMDD`; wildcard `events_*` reads all of them
 - Roughly 92 daily tables and about 4.3M events (per a third-party walkthrough; confirm with my own count in Query 1)
 - Each row is one event
-- Data is **obfuscated**: some fields hold placeholder values (`<Other>`, `NULL`, `''`), and internal consistency is limited. Do not over-interpret business findings; say so in the README.
+- Data is **obfuscated**: some fields hold placeholder values (`<Other>`, `NULL`, `''`), and internal consistency is limited. 
 - `event_timestamp` is in **microseconds** since 1970 (use `TIMESTAMP_MICROS`)
 - Most event details live in the repeated field `event_params` (key/value pairs); flatten with `UNNEST`. One walkthrough found 28 distinct keys on a single day.
 - `user_pseudo_id` is the anonymous visitor ID and the link between events and customers
@@ -92,16 +91,6 @@ Pattern for `stg_events` (one value per event, no row multiplication; repeat per
  FROM UNNEST(event_params)
  WHERE key = 'engagement_time_msec') AS engagement_time_msec
 ```
-
-### My observations from the exploratory queries
-
-*Fill these in from what you saw. I did not see your results, so I have left them blank rather than guess.*
-
-- Query 1 (totals): events = ____ , users = ____ , days = ____
-- Query 2 (event types, Dec 1-7, 2020): lots of `page_view` and `user_engagement`; standard ecommerce events also present (`view_item`, `add_to_cart`, `view_search_results`). Top events with counts = ____
-- Query 3 (one buyer's journey): number of events = ____ ; largest gap between events = ____ ; anything surprising = ____
-- Query 4 (event_params keys): keys that look useful for sessions/pages/devices = ____
-
 ## 4. Decisions log
 
 Format: date, decision, why, alternatives considered.
@@ -234,6 +223,44 @@ Every purchasing session shown had a `view_item`, so a missing `view_item` is no
 
 **Still to check:** how many sessions have zero `page_view` events (they stay in the denominator of the bounce rate); if more than a few percent, footnote the 51.9%.
 
+## Daily trend report (built 2026-11-23)
+
+A day-over-day KPI report that flags unusual days. Two parts:
+
+1. **dbt model `kpi_daily_changes`** (SQL). Rolls `kpi_daily` up to one row per day (sessions, bounce, add-to-cart, checkout, and conversion rates), then adds the change from the previous day and a z-score against the previous 7 days (window functions). A day is flagged when |z| >= `anomaly_z` (default 3.5). The five metrics are generated with a Jinja loop instead of copy-pasted SQL. Tests: unique and not-null `session_date`.
+2. **Python script `analysis/daily_trend_report.py`.** Reads the model and `funnel_daily` from BigQuery (application-default credentials, no key files) and writes the outputs below.
+
+| Output | Purpose |
+|---|---|
+| `reports/flagged_days.md` | Only the unusual days, biggest first (the file to open) |
+| `reports/flagged_days.csv`, `reports/daily_kpi_trend.csv` | Flagged pairs, and every day with changes and z-scores |
+| `docs/img/daily_trend.png` | Five small charts, flagged days in red |
+| `docs/img/funnel.png` | Strict funnel chart |
+
+Run: `dbt build --select kpi_daily_changes`, then `GCP_PROJECT=<project-id> python analysis/daily_trend_report.py` from the repo root.
+
+**Choosing the threshold.** A 7-day baseline gives a noisy standard deviation, so I simulated pure random noise to see how often each cutoff fires:
+
+| Cutoff | Noise days flagged | False flags per month (5 metrics) |
+|---|---|---|
+| 2.5 | about 6% | about 7 |
+| 3.0 | about 3% | about 4 |
+| 3.5 | about 1.7% | about 2 |
+
+Default set to 3.5. The simulation assumes independent noise; real traffic has weekly patterns, so expect somewhat more.
+
+**Testing.** Rendered the Jinja locally and read the generated SQL, ran the script's functions on synthetic data, and checked the chart layout before the first run on BigQuery.
+
+**First results (Dec 2020).** Three days were flagged:
+
+| Date | Metrics flagged | Sessions vs previous day | Conversion rate vs previous day |
+|---|---|---|---|
+| 2020-12-08 | 1 | +39.0% | -18.9% |
+| 2020-12-20 | 2 | -8.2% | -49.7% |
+| 2020-12-29 | 1 | +2.1% | -37.7% |
+
+From the chart, the flagged metrics are sessions (Dec 8), add-to-cart and checkout rate (Dec 20), and bounce rate (Dec 29, about 46% to about 7%); confirm in `reports/flagged_days.md`. The Dec 29 bounce collapse is still to be investigated. The method flags sudden moves, not gradual drift, so the steady decline in rates through the month is not flagged.
+
 ## 5. Setup progress
 
 **Google Cloud project ID:** `bigquery-analysis-515217` (dbt dataset: `analytics_dev`, location: US)
@@ -255,7 +282,8 @@ Every purchasing session shown had a `view_item`, so a missing `view_item` is no
 - [x] Strict funnel (`int_session_funnel`, `funnel_daily`) + tests
 - [x] `kpi_daily` + summary queries
 - [x] First README drafted (needs screenshots)
-- [ ] Zero-page-view check for the bounce rate
+- [x] Daily trend report run (`kpi_daily_changes`, `daily_trend_report.py`)
+- [ ] Zero-page-view check for the bounce rate (now more important: see the Dec 29 bounce collapse)
 - [ ] Screenshots: funnel chart, `dbt docs` lineage graph
 - [ ] Retention cohorts and `customers` table
 - [ ] Go ingestion tool (`replay`, `load`, `check`, `backfill`)
@@ -285,13 +313,14 @@ Every purchasing session shown had a `view_item`, so a missing `view_item` is no
 
 ## 8. Things to remember
 
-- Never commit credentials, service account keys, or billing details.
 - Commit notes together with the code they describe.
 - Date every entry.
 - Write the polished README last.
 
 ## 9. Open questions
 
+- Why does the bounce rate collapse from about Dec 29 (missing `page_view` events?), and does the 51.9% headline need a footnote?
+- Should anomaly detection also catch gradual drift (longer or same-weekday baseline)?
 - What explains GA4 splitting ~1.3% of sessions that a 30-minute rule keeps together? (traffic-source change? check session-level source params)
 - Does the Variant A vs B result hold on the full Nov-Jan range?
 - Which orchestrator: Dagster or Airflow?
