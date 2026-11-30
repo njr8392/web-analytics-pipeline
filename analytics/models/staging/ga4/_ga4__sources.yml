@@ -2,8 +2,8 @@ version: 2
 
 sources:
   - name: ga4
-    database: bigquery-public-data
-    schema: ga4_obfuscated_sample_ecommerce
+    database: bigquery-analysis-515217
+    schema: raw
     tables:
       - name: events
         identifier: events_*
