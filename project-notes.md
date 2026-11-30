@@ -14,6 +14,7 @@ Build an end-to-end pipeline on raw event-level web analytics data that:
 - Sessionizes events from scratch (30-minute inactivity rule) using SQL window functions
 - Builds funnel conversion, cohort retention, and customer-level metrics
 - Runs unattended: scheduled, tested, monitored, reproducible with one command
+- Demonstrates SQL, Go, and Python skills in a form a reviewer can verify quickly
 
 ## 2. Planned architecture
 
@@ -42,7 +43,7 @@ Scheduled by Dagster (or Airflow); built and tested via GitHub Actions.
 - One table per day: `events_YYYYMMDD`; wildcard `events_*` reads all of them
 - Roughly 92 daily tables and about 4.3M events (per a third-party walkthrough; confirm with my own count in Query 1)
 - Each row is one event
-- Data is **obfuscated**: some fields hold placeholder values (`<Other>`, `NULL`, `''`), and internal consistency is limited. 
+- Data is **obfuscated**: some fields hold placeholder values (`<Other>`, `NULL`, `''`), and internal consistency is limited. Do not over-interpret business findings; say so in the README.
 - `event_timestamp` is in **microseconds** since 1970 (use `TIMESTAMP_MICROS`)
 - Most event details live in the repeated field `event_params` (key/value pairs); flatten with `UNNEST`. One walkthrough found 28 distinct keys on a single day.
 - `user_pseudo_id` is the anonymous visitor ID and the link between events and customers
@@ -91,6 +92,16 @@ Pattern for `stg_events` (one value per event, no row multiplication; repeat per
  FROM UNNEST(event_params)
  WHERE key = 'engagement_time_msec') AS engagement_time_msec
 ```
+
+### My observations from the exploratory queries
+
+*Fill these in from what you saw. I did not see your results, so I have left them blank rather than guess.*
+
+- Query 1 (totals): events = ____ , users = ____ , days = ____
+- Query 2 (event types, Dec 1-7, 2020): lots of `page_view` and `user_engagement`; standard ecommerce events also present (`view_item`, `add_to_cart`, `view_search_results`). Top events with counts = ____
+- Query 3 (one buyer's journey): number of events = ____ ; largest gap between events = ____ ; anything surprising = ____
+- Query 4 (event_params keys): keys that look useful for sessions/pages/devices = ____
+
 ## 4. Decisions log
 
 Format: date, decision, why, alternatives considered.
@@ -221,7 +232,7 @@ The strict funnel drops 1,102 purchasing sessions (52%):
 
 Every purchasing session shown had a `view_item`, so a missing `view_item` is not the cause. The funnel is reliable for step-to-step drop-off but undercounts purchases. Always report 1,010 (strict) next to 2,112 (any purchase event).
 
-**Still to check:** how many sessions have zero `page_view` events (they stay in the denominator of the bounce rate); if more than a few percent, footnote the 51.9%.
+**Checked:** zero-page-view sessions are about 3-9% of sessions each day. The 51.9% bounce rate still needs a footnote because of the shift in page-view counts around Dec 28-29 (see the daily trend section).
 
 ## Daily trend report (built 2026-11-23)
 
@@ -259,7 +270,20 @@ Default set to 3.5. The simulation assumes independent noise; real traffic has w
 | 2020-12-20 | 2 | -8.2% | -49.7% |
 | 2020-12-29 | 1 | +2.1% | -37.7% |
 
-From the chart, the flagged metrics are sessions (Dec 8), add-to-cart and checkout rate (Dec 20), and bounce rate (Dec 29, about 46% to about 7%); confirm in `reports/flagged_days.md`. The Dec 29 bounce collapse is still to be investigated. The method flags sudden moves, not gradual drift, so the steady decline in rates through the month is not flagged.
+From the chart, the flagged metrics are sessions (Dec 8), add-to-cart and checkout rate (Dec 20), and bounce rate (Dec 29, about 46% to about 7%); confirm in `reports/flagged_days.md`. The Dec 29 bounce collapse is not caused by missing `page_view` events: zero-page-view sessions stay at about 3-9% of sessions all month, while single-page-view sessions fall from 1,547 (Dec 28) to 250 (Dec 29) and multi-page-view sessions rise from 1,599 to 2,951 with total sessions flat. Cause not yet known; a tracking change (for example, repeated `page_view` events) is a candidate, untested. The method flags sudden moves, not gradual drift, so the steady decline in rates through the month is not flagged.
+
+## Ingestion tool (Go): plan change (2026-11-24)
+
+Creating a Cloud Storage bucket requires billing to be enabled, so the original design (replay to a bucket, then load) is split in two:
+
+1. **Stage 1, no billing needed:** `pipeline replay` copies each day's `events_YYYYMMDD` table from the public dataset into the project's `raw` dataset with `CREATE OR REPLACE TABLE ... AS SELECT *`. Rerunning a day replaces it, so it is idempotent. A date range runs days concurrently with retries; one failed day does not stop the others. A backfill is just `replay --from --to`.
+2. **Stage 2, after enabling billing:** add a Cloud Storage landing zone (`replay` writes files, a new `load` command reads them), then `check` for freshness, row-count, and schema checks.
+
+Code is in `ingest/` (`cmd/pipeline`, `internal/dates`, `internal/replay`, `internal/bq`). Only `internal/bq` imports the BigQuery client, so the rest is unit-tested with a fake runner. **First run (2026-11-24):** `replay --from 2020-12-01 --to 2020-12-31` copied all 31 days into `raw` (31 ok, 0 failed, first attempt every time, about 1.45 GB scanned, 2.3 to 6.6 seconds per day). Known simplification: permanent errors are retried like transient ones.
+
+**`check` (drafted 2026-11-24):** for each day, compares `raw.events_YYYYMMDD` with its source table (exists, non-empty, same row count, same schema including nested fields) using table metadata only, and exits non-zero if any day fails so a scheduler can alert on it. Unit-tested with a fake inspector; not yet compiled or run.
+
+After a replay, point the dbt source at the raw dataset (`database` and `schema` in `_ga4__sources.yml`); nothing else in dbt changes.
 
 ## 5. Setup progress
 
@@ -283,10 +307,13 @@ From the chart, the flagged metrics are sessions (Dec 8), add-to-cart and checko
 - [x] `kpi_daily` + summary queries
 - [x] First README drafted (needs screenshots)
 - [x] Daily trend report run (`kpi_daily_changes`, `daily_trend_report.py`)
-- [ ] Zero-page-view check for the bounce rate (now more important: see the Dec 29 bounce collapse)
+- [x] Zero-page-view check (zero-page-view sessions are about 3-9% every day, so they do not explain the Dec 29 bounce collapse)
 - [ ] Screenshots: funnel chart, `dbt docs` lineage graph
 - [ ] Retention cohorts and `customers` table
-- [ ] Go ingestion tool (`replay`, `load`, `check`, `backfill`)
+- [x] Go `replay` written and run: Dec 2020 copied into `raw`, 31 of 31 days ok
+- [ ] Point the dbt source at `raw`, rebuild, and confirm the totals are unchanged (131,719 sessions, 2,112 purchase sessions, 1,010 strict purchases)
+- [ ] Go `check` command drafted: table exists, is not empty, and matches the source row count and schema (reads metadata only, scans no data). Not yet compiled or run. A freshness check is still to do
+- [ ] Go `load` and a Cloud Storage landing zone (needs billing for a bucket)
 - [ ] Orchestration, incremental models, CI/CD
 
 ## 6. Edge cases to handle and document
@@ -319,7 +346,7 @@ From the chart, the flagged metrics are sessions (Dec 8), add-to-cart and checko
 
 ## 9. Open questions
 
-- Why does the bounce rate collapse from about Dec 29 (missing `page_view` events?), and does the 51.9% headline need a footnote?
+- Why do single-page-view sessions collapse from Dec 28-29 (a tracking change, such as repeated `page_view` events?), and does the 51.9% headline need a footnote?
 - Should anomaly detection also catch gradual drift (longer or same-weekday baseline)?
 - What explains GA4 splitting ~1.3% of sessions that a 30-minute rule keeps together? (traffic-source change? check session-level source params)
 - Does the Variant A vs B result hold on the full Nov-Jan range?
