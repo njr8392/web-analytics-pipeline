@@ -25,6 +25,8 @@ select
     device.category as device_category,
     geo.country as country,
     traffic_source.source as traffic_source,
-    traffic_source.medium as traffic_medium
+    traffic_source.medium as traffic_medium,
 
+    ecommerce.transaction_id as transaction_id,
+    ecommerce.purchase_revenue_in_usd as purchase_revenue_usd,
 from source

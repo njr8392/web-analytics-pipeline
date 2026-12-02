@@ -154,3 +154,63 @@ models:
         description: "How many of the five metrics are flagged on this day."
         data_tests:
           - not_null
+
+  - name: customers
+    description: >
+      One row per visitor (user_pseudo_id), built from the sessions mart. A visitor is a
+      browser/device identifier, not a person: the same person on two devices counts twice.
+      Dates are the first and last seen within the loaded range, not lifetime values.
+      Orders and revenue come from int_purchases (duplicate purchase events collapsed by
+      transaction_id); orders with zero or null revenue count as orders but add no revenue.
+    columns:
+      - name: user_pseudo_id
+        description: "Anonymous visitor identifier. Unique in this model."
+        data_tests:
+          - unique
+          - not_null
+      - name: first_seen_ts
+        description: "Start of the visitor's first session in the loaded range (UTC)."
+        data_tests:
+          - not_null
+      - name: last_seen_ts
+        description: "Start of the visitor's most recent session in the loaded range (UTC)."
+      - name: first_seen_date
+        description: "UTC date of first_seen_ts."
+      - name: session_count
+        description: "Number of sessions in the loaded range."
+      - name: active_days
+        description: "Distinct UTC dates with at least one session starting."
+      - name: page_view_count
+        description: "Total page_view events across the visitor's sessions."
+      - name: engaged_seconds
+        description: "Total engagement time across sessions, in seconds."
+      - name: first_device_category
+        description: "First non-null device category, from the earliest session that has one."
+      - name: first_country
+        description: "First non-null country, from the earliest session that has one."
+      - name: view_item_session_count
+        description: "Sessions with a view_item event."
+      - name: add_to_cart_session_count
+        description: "Sessions with an add_to_cart event."
+      - name: checkout_session_count
+        description: "Sessions with a begin_checkout event."
+      - name: purchase_session_count
+        description: "Sessions with a purchase event. Counts sessions, not orders."
+      - name: first_purchase_ts
+        description: "Start of the first session containing a purchase event; null if none."
+      - name: order_count
+        description: "Orders (purchase events collapsed by transaction_id)."
+      - name: revenue_usd
+        description: "Sum of reported order revenue in USD; 0 when none. Orders without reported revenue add nothing."
+      - name: orders_without_revenue
+        description: "Orders with zero or null revenue (in the sample these coincide with orders that have no transaction_id)."
+      - name: days_between_first_and_last_session
+        description: "Whole days from first_seen_ts to last_seen_ts."
+      - name: customer_stage
+        description: "Furthest stage reached in any session: purchaser; reached checkout, no purchase; added to cart, no purchase; viewed items only; or no item views. Stage flags ignore order, like the sessions flags."
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['purchaser', 'reached checkout, no purchase', 'added to cart, no purchase', 'viewed items only', 'no item views']
+      - name: is_repeat_visitor
+        description: "True when the visitor has more than one session in the loaded range."

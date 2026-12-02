@@ -1,0 +1,30 @@
+version: 2
+
+models:
+  - name: int_purchases
+    description: >
+      One row per order, collapsed from purchase events by transaction_id (earliest
+      event wins). Purchase events without a usable transaction_id are each treated as
+      their own order. Revenue comes from the first event and may be null.
+    columns:
+      - name: order_key
+        description: "transaction_id, or a synthetic key for events without one. Unique."
+        data_tests:
+          - unique
+          - not_null
+      - name: transaction_id
+        description: "GA4 transaction id; null when missing or a placeholder."
+      - name: session_id
+        description: "Session of the order's first purchase event."
+        data_tests:
+          - not_null
+      - name: user_pseudo_id
+        description: "Visitor who placed the order."
+        data_tests:
+          - not_null
+      - name: purchase_ts
+        description: "Timestamp (UTC) of the order's first purchase event."
+      - name: purchase_revenue_usd
+        description: "Revenue in USD from the first purchase event. Zero for orders GA4 reported without revenue; null is possible but not seen in the sample."
+      - name: purchase_events_for_order
+        description: "How many purchase events shared this transaction_id (more than 1 means duplicates)."

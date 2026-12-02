@@ -270,7 +270,7 @@ Default set to 3.5. The simulation assumes independent noise; real traffic has w
 | 2020-12-20 | 2 | -8.2% | -49.7% |
 | 2020-12-29 | 1 | +2.1% | -37.7% |
 
-From the chart, the flagged metrics are sessions (Dec 8), add-to-cart and checkout rate (Dec 20), and bounce rate (Dec 29, about 46% to about 7%); confirm in `reports/flagged_days.md`. The Dec 29 bounce collapse is not caused by missing `page_view` events: zero-page-view sessions stay at about 3-9% of sessions all month, while single-page-view sessions fall from 1,547 (Dec 28) to 250 (Dec 29) and multi-page-view sessions rise from 1,599 to 2,951 with total sessions flat. Cause not yet known; a tracking change (for example, repeated `page_view` events) is a candidate, untested. The method flags sudden moves, not gradual drift, so the steady decline in rates through the month is not flagged.
+From the chart, the flagged metrics are sessions (Dec 8), add-to-cart and checkout rate (Dec 20), and bounce rate (Dec 29, about 46% to about 7%); confirm in `reports/flagged_days.md`. The Dec 29 bounce collapse is not caused by missing `page_view` events: zero-page-view sessions stay at about 3-9% of sessions all month, while single-page-view sessions fall from 1,547 (Dec 28) to 250 (Dec 29) and multi-page-view sessions rise from 1,599 to 2,951 with total sessions flat. Investigated further (2026-11-30): page views per session rise about 40-47% while scroll and engagement per session barely move; same-URL repeats within 2s rise from about 10 to 400-500 a day but explain only about 13% of the extra page views; the rest is spread across nearly all pages. Cause not determinable from the data (tracking change suspected). Bounce is 55.6% for Dec 1-27 and 17.0% for Dec 28-31. The method flags sudden moves, not gradual drift, so the steady decline in rates through the month is not flagged.
 
 ## Ingestion tool (Go): plan change (2026-11-24)
 
@@ -281,7 +281,7 @@ Creating a Cloud Storage bucket requires billing to be enabled, so the original 
 
 Code is in `ingest/` (`cmd/pipeline`, `internal/dates`, `internal/replay`, `internal/bq`). Only `internal/bq` imports the BigQuery client, so the rest is unit-tested with a fake runner. **First run (2026-11-24):** `replay --from 2020-12-01 --to 2020-12-31` copied all 31 days into `raw` (31 ok, 0 failed, first attempt every time, about 1.45 GB scanned, 2.3 to 6.6 seconds per day). Known simplification: permanent errors are retried like transient ones.
 
-**`check` (drafted 2026-11-24):** for each day, compares `raw.events_YYYYMMDD` with its source table (exists, non-empty, same row count, same schema including nested fields) using table metadata only, and exits non-zero if any day fails so a scheduler can alert on it. Unit-tested with a fake inspector; not yet compiled or run.
+**`check` (drafted 2026-11-24):** for each day, compares `raw.events_YYYYMMDD` with its source table (exists, non-empty, same row count, same schema including nested fields) using table metadata only, and exits non-zero if any day fails so a scheduler can alert on it. Unit-tested with a fake inspector. First run (2026-11-24): 31 ok, 0 failed. **Break-and-repair demo:** deleted `raw.events_20201216`; `check` reported it missing (30 ok, 1 failed); `replay --from 2020-12-16` restored it in 4.8 seconds (67,497 rows); `check` then passed 31 of 31. The output is in the README.
 
 After a replay, point the dbt source at the raw dataset (`database` and `schema` in `_ga4__sources.yml`); nothing else in dbt changes.
 
@@ -309,10 +309,13 @@ After a replay, point the dbt source at the raw dataset (`database` and `schema`
 - [x] Daily trend report run (`kpi_daily_changes`, `daily_trend_report.py`)
 - [x] Zero-page-view check (zero-page-view sessions are about 3-9% every day, so they do not explain the Dec 29 bounce collapse)
 - [ ] Screenshots: funnel chart, `dbt docs` lineage graph
-- [ ] Retention cohorts and `customers` table
+- [x] `customers` and `int_purchases` built and run (revenue included); [ ] retention cohorts still to do
 - [x] Go `replay` written and run: Dec 2020 copied into `raw`, 31 of 31 days ok
 - [ ] Point the dbt source at `raw`, rebuild, and confirm the totals are unchanged (131,719 sessions, 2,112 purchase sessions, 1,010 strict purchases)
-- [ ] Go `check` command drafted: table exists, is not empty, and matches the source row count and schema (reads metadata only, scans no data). Not yet compiled or run. A freshness check is still to do
+- [x] Go `check` command run on Dec 2020: 31 ok, 0 failed (table exists, non-empty, same row count and schema as the source; metadata only)
+- [x] README updated for the Go tool and the daily trend report
+- [x] `check` demo: deleted `raw.events_20201216`, check failed (30 ok, 1 failed), `replay` restored it, check passed (31 ok); added to README
+- [x] Go `freshness` command run: with `--expect-through 2021-01-05` it reported `STALE` (latest day 2020-12-31, 5 days behind) and exited non-zero; added to README. Gap-detection path not yet run against a real dataset
 - [ ] Go `load` and a Cloud Storage landing zone (needs billing for a bucket)
 - [ ] Orchestration, incremental models, CI/CD
 
@@ -353,3 +356,10 @@ After a replay, point the dbt source at the raw dataset (`database` and `schema`
 - Which orchestrator: Dagster or Airflow?
 - Parquet or NDJSON for files written to the bucket?
 - How far to go: stop after batch + CI/CD, or add Terraform / streaming as stretch goals?
+
+
+## Customers and revenue (built 2026-11-30)
+
+`int_purchases` collapses purchase events to orders by `transaction_id` (earliest event wins; events without one are each their own order). `customers` adds orders and revenue per visitor. Results: 104,315 visitors, 15.3% repeat, 1,975 purchasers (1.9%), 2,404 orders from 2,434 purchase events (28 orders with duplicate events), revenue $158,726, AOV $68.71 over the 2,310 orders with revenue.
+
+Findings: 94 orders have no `transaction_id` and 94 have zero revenue (probably the same incomplete events; `check_zero_revenue_orders` now reports `no_txn_and_zero_revenue` to confirm). Orders (2,404) exceed purchase sessions (2,112) because 295 orders share a session with another order. 3 purchase sessions have no credited order, probably because their `transaction_id` was already credited to another visitor (unconfirmed). `orders_without_revenue` originally counted only null revenue and read 0; it now counts zero or null.

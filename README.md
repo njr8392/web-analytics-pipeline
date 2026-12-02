@@ -33,6 +33,7 @@ raw.events_YYYYMMDD (daily tables copied by the Go tool)
   -> funnel_daily               strict funnel by date and device               (table)
   -> kpi_daily                  loose KPIs by date and device                  (table)
   -> kpi_daily_changes          day-over-day change and anomaly flags          (table)
+  -> customers                  one row per visitor, from sessions              (table)
 ```
 
 Sessionization uses `LAG()` to find the gap since a user's previous event, flags gaps over 1,800 seconds as new sessions, and numbers sessions with a running `SUM()` of the flags.
@@ -79,7 +80,7 @@ Strict ordered funnel (a session counts at a step only if it reached every earli
 
 ## Ingestion (Go)
 
-`ingest/` holds a small command-line tool with two commands:
+`ingest/` holds a small command-line tool with three commands:
 
 - **`replay`** copies each day's GA4 table from the public dataset into `raw` with `CREATE OR REPLACE TABLE ... AS SELECT *`, so running a day twice replaces it and never duplicates rows. It processes a date range concurrently, retries failed days with backoff, and reports bytes scanned per day. One failed day does not stop the others.
 - **`check`** compares each copied day with its source table: the table exists, is not empty, and has the same row count and the same schema, including nested fields. It reads table metadata only (no data scanned) and exits non-zero if any day fails, so a scheduler can alert on it.
@@ -96,6 +97,16 @@ done: 30 ok, 1 failed
 ```
 
 Then `replay --from 2020-12-16` rebuilt it (`2020-12-16  ok  attempts=1  bytes=64196603`, the same bytes scanned as the original copy), and `check` reported `done: 31 ok, 0 failed` with 67,497 rows for that day.
+
+- **`freshness`** lists the daily tables in `raw` and fails if the newest day is earlier than `--expect-through` (a date, or `yesterday`) or if a day between the oldest and newest tables is missing. It covers the case `check` cannot: a feed that quietly stopped. Metadata only, no data scanned.
+
+Example, asking for data through 2021-01-05 when `raw` only holds December:
+
+```
+31 daily table(s) in my-project.raw, 2020-12-01 to 2020-12-31
+STALE: latest day is 2020-12-31, expected through 2021-01-05 (5 day(s) behind)
+exit status 1
+```
 
 The BigQuery client is isolated in one package, so the rest of the logic is unit-tested with fakes. A known simplification: `replay` retries permanent errors as well as transient ones.
 
@@ -129,11 +140,27 @@ done: 31 ok, 0 failed
 
 `kpi_daily_changes` (dbt) computes each KPI's change from the previous day and a z-score against the previous 7 days; `analysis/daily_trend_report.py` turns it into `reports/flagged_days.md`, CSVs, and the charts above. The default flag threshold (|z| >= 3.5) was chosen by simulating pure noise: a cutoff of 2.5 would flag about 7 ordinary day/metric pairs a month, 3.5 about 2. The method flags sudden moves, not gradual drift.
 
+## Customers and revenue
+
+`customers` has one row per visitor and `int_purchases` one row per order. Visitors are browser/device identifiers (`user_pseudo_id`), not people, and everything covers December 2020 only.
+
+| Measure | Value |
+|---|---|
+| Visitors | 104,315 |
+| Repeat visitors (more than one session) | 15,915 (15.3%) |
+| Visitors who purchased | 1,975 (1.9%) |
+| Orders | 2,404 (from 2,434 purchase events; 28 orders had duplicate events) |
+| Revenue | $158,726 |
+| Average order value | $68.71 (over the 2,310 orders that report revenue) |
+
+Furthest stage reached by visitors: no item views 78.0%, viewed items only 14.5%, added to cart without buying 3.8%, reached checkout without buying 1.8%, purchased 1.9%.
+
 ## Known limitations
 
 - **The strict funnel undercounts purchases.** It includes 1,010 of the 2,112 sessions with a purchase event. Of the 1,102 excluded, 579 have all checkout events but not in a valid order (cause not investigated) and 522 have no `add_to_cart` in the session (27% of those had one in an earlier session, which is a lower bound because the data starts on December 1). The funnel is reliable for step-to-step drop-off, not for total purchases.
 - **Bounce counts `page_view` events, not distinct pages**, so a reload counts as a second view.
 - **Bounce rate is not comparable across Dec 28-29.** Page views per session jump from about 2.35 (Dec 27) to about 3.3-3.5 (Dec 29-31) while `scroll` and `user_engagement` per session barely move, and the share of one-page-view sessions falls from about 67% (Dec 27) to about 6% (Dec 29-31), with total sessions flat. Same-URL repeats within 2 seconds rise from about 10 a day to 400-500, but that explains only about 13% of the extra page views. The rest is spread across nearly every page (roughly 1.6x to 2.7x more page views than Dec 27, against 1.3x more sessions), so no single page or element is responsible. The cause (a tracking change is suspected) cannot be determined from this data. Bounce rate is 55.6% for Dec 1-27 and 17.0% for Dec 28-31, against 51.9% for the whole month, so read the month figure as a blend of two measurements.
+- **Orders and revenue.** 94 orders have no `transaction_id` and 94 report zero revenue; the matching counts suggest they are the same incomplete events, but that is not confirmed. They are kept as orders with zero revenue. A few purchase sessions (3 of 2,112) share a transaction with another visitor and so are credited to only one.
 - **`first_touch_source` / `first_touch_medium` in `sessions`** come from GA4 `traffic_source` fields, which I believe hold the user's first-touch source, not the session's. Verify before reporting on them.
 - Only one month is loaded, so retention analysis will have a short window.
 
