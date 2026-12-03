@@ -172,7 +172,9 @@ Furthest stage reached by visitors: no item views 78.0%, viewed items only 14.5%
 | 21 | 10 | 35,822 | 37 | 0.1% |
 | 28 | 3 | 9,999 | 6 | 0.06% |
 
-Day 28 rests on 3 cohorts and 6 returning visitors, so it is not reliable. Retention is low partly because visitors are devices, not people: someone returning on another device or after clearing cookies counts as a new visitor.
+![Retention curve](docs/img/retention.png)
+
+Day 28 rests on 3 cohorts and 6 returning visitors, so it is not reliable (drawn dashed in the chart). Retention is low partly because visitors are devices, not people: someone returning on another device or after clearing cookies counts as a new visitor.
 
 ## Known limitations
 
