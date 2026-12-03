@@ -214,3 +214,26 @@ models:
               values: ['purchaser', 'reached checkout, no purchase', 'added to cart, no purchase', 'viewed items only', 'no item views']
       - name: is_repeat_visitor
         description: "True when the visitor has more than one session in the loaded range."
+
+  - name: retention_cohorts
+    description: >
+      Daily acquisition cohorts of new visitors (first session contains first_visit) and
+      "active on exactly day N" retention. One row per cohort_date and day_offset. Only
+      observable cells are present (cohort_date + day_offset is not after the last date in
+      the data). Visitors are browser/device identifiers, so the same person returning on
+      another device counts as a new visitor. Sum counts before dividing when pooling cohorts.
+    columns:
+      - name: cohort_date
+        description: "UTC date of the visitors' first session."
+        data_tests:
+          - not_null
+      - name: day_offset
+        description: "Days since cohort_date. 0 is the first visit."
+        data_tests:
+          - not_null
+      - name: cohort_size
+        description: "New visitors in the cohort."
+      - name: retained_visitors
+        description: "Cohort visitors with at least one session starting exactly day_offset days later."
+      - name: retention_rate
+        description: "retained_visitors / cohort_size."

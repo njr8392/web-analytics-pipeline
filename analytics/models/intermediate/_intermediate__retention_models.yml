@@ -1,0 +1,21 @@
+version: 2
+
+models:
+  - name: int_new_visitors
+    description: >
+      Visitors whose first session in the loaded range contains a first_visit event.
+      One row per visitor. A visitor is a browser/device identifier, not a person.
+    columns:
+      - name: user_pseudo_id
+        description: "Anonymous visitor identifier. Unique in this model."
+        data_tests:
+          - unique
+          - not_null
+      - name: first_session_id
+        description: "session_id of the visitor's first session in the range."
+        data_tests:
+          - not_null
+      - name: cohort_date
+        description: "UTC date the first session started."
+        data_tests:
+          - not_null

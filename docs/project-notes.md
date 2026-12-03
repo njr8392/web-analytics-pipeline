@@ -309,7 +309,8 @@ After a replay, point the dbt source at the raw dataset (`database` and `schema`
 - [x] Daily trend report run (`kpi_daily_changes`, `daily_trend_report.py`)
 - [x] Zero-page-view check (zero-page-view sessions are about 3-9% every day, so they do not explain the Dec 29 bounce collapse)
 - [ ] Screenshots: funnel chart, `dbt docs` lineage graph
-- [x] `customers` and `int_purchases` built and run (revenue included); [ ] retention cohorts still to do
+- [x] `customers` and `int_purchases` built and run (revenue included)
+- [x] retention cohorts (`int_new_visitors`, `retention_cohorts`) built and run
 - [x] Go `replay` written and run: Dec 2020 copied into `raw`, 31 of 31 days ok
 - [ ] Point the dbt source at `raw`, rebuild, and confirm the totals are unchanged (131,719 sessions, 2,112 purchase sessions, 1,010 strict purchases)
 - [x] Go `check` command run on Dec 2020: 31 ok, 0 failed (table exists, non-empty, same row count and schema as the source; metadata only)
@@ -363,3 +364,9 @@ After a replay, point the dbt source at the raw dataset (`database` and `schema`
 `int_purchases` collapses purchase events to orders by `transaction_id` (earliest event wins; events without one are each their own order). `customers` adds orders and revenue per visitor. Results: 104,315 visitors, 15.3% repeat, 1,975 purchasers (1.9%), 2,404 orders from 2,434 purchase events (28 orders with duplicate events), revenue $158,726, AOV $68.71 over the 2,310 orders with revenue.
 
 Findings: 94 orders have no `transaction_id` and 94 have zero revenue (probably the same incomplete events; `check_zero_revenue_orders` now reports `no_txn_and_zero_revenue` to confirm). Orders (2,404) exceed purchase sessions (2,112) because 295 orders share a session with another order. 3 purchase sessions have no credited order, probably because their `transaction_id` was already credited to another visitor (unconfirmed). `orders_without_revenue` originally counted only null revenue and read 0; it now counts zero or null.
+
+## Retention cohorts
+
+- New visitor = first session in the range contains `first_visit`: 96,768 of 104,315 visitors (92.8%). 4 visitors have `first_visit` outside their first session (ignored).
+- Retention = active on exactly day N; unobservable cells are dropped. Pooled: D1 4.0%, D3 1.0%, D7 0.6%, D14 0.3%, D21 0.1%, D28 0.06% (D28 is 3 cohorts, 6 visitors).
+- Caveats: visitors are devices, UTC dates, one month of data.

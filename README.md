@@ -10,7 +10,8 @@ Turns raw event-level GA4 data into sessions, a strict ordered purchase funnel, 
 | `sessions` mart, strict funnel, daily KPIs | Done, tested |
 | Daily trend report (day-over-day change, anomaly flags, charts) | Done |
 | Go ingestion: `replay` (idempotent, concurrent, with retries) and `check` (row counts and schema vs source) | Done, run on December 2020 |
-| Retention cohorts and `customers` table | Planned |
+| `customers` table and revenue | Done, tested |
+| Retention cohorts (daily, new visitors only) | Done, tested |
 | Go `load` with a Cloud Storage landing zone | Planned (creating a bucket needs billing enabled) |
 | Orchestration, incremental models, CI/CD | Planned |
 
@@ -34,6 +35,8 @@ raw.events_YYYYMMDD (daily tables copied by the Go tool)
   -> kpi_daily                  loose KPIs by date and device                  (table)
   -> kpi_daily_changes          day-over-day change and anomaly flags          (table)
   -> customers                  one row per visitor, from sessions              (table)
+  -> int_new_visitors           visitors whose first session has first_visit    (table)
+  -> retention_cohorts          daily cohorts, active on exactly day N          (table)
 ```
 
 Sessionization uses `LAG()` to find the gap since a user's previous event, flags gaps over 1,800 seconds as new sessions, and numbers sessions with a running `SUM()` of the flags.
@@ -155,6 +158,22 @@ done: 31 ok, 0 failed
 
 Furthest stage reached by visitors: no item views 78.0%, viewed items only 14.5%, added to cart without buying 3.8%, reached checkout without buying 1.8%, purchased 1.9%.
 
+## Retention
+
+`retention_cohorts` groups new visitors by the date of their first session and counts who came back on exactly day N. A visitor is "new" if their first session in December contains a `first_visit` event: 96,768 of 104,315 visitors (92.8%). Only 4 visitors have a `first_visit` event outside their first session. Cells that have not happened yet are left out, so a late cohort never shows a false 0%. Pooled across cohorts (counts summed, then divided):
+
+| Day | Cohorts observed | New visitors | Returned | Retention |
+|---|---|---|---|---|
+| 0 | 31 | 96,768 | 96,768 | 100% (by construction) |
+| 1 | 30 | 94,665 | 3,763 | 4.0% |
+| 3 | 28 | 89,509 | 902 | 1.0% |
+| 7 | 24 | 80,341 | 469 | 0.6% |
+| 14 | 17 | 61,040 | 160 | 0.3% |
+| 21 | 10 | 35,822 | 37 | 0.1% |
+| 28 | 3 | 9,999 | 6 | 0.06% |
+
+Day 28 rests on 3 cohorts and 6 returning visitors, so it is not reliable. Retention is low partly because visitors are devices, not people: someone returning on another device or after clearing cookies counts as a new visitor.
+
 ## Known limitations
 
 - **The strict funnel undercounts purchases.** It includes 1,010 of the 2,112 sessions with a purchase event. Of the 1,102 excluded, 579 have all checkout events but not in a valid order (cause not investigated) and 522 have no `add_to_cart` in the session (27% of those had one in an earlier session, which is a lower bound because the data starts on December 1). The funnel is reliable for step-to-step drop-off, not for total purchases.
@@ -162,7 +181,7 @@ Furthest stage reached by visitors: no item views 78.0%, viewed items only 14.5%
 - **Bounce rate is not comparable across Dec 28-29.** Page views per session jump from about 2.35 (Dec 27) to about 3.3-3.5 (Dec 29-31) while `scroll` and `user_engagement` per session barely move, and the share of one-page-view sessions falls from about 67% (Dec 27) to about 6% (Dec 29-31), with total sessions flat. Same-URL repeats within 2 seconds rise from about 10 a day to 400-500, but that explains only about 13% of the extra page views. The rest is spread across nearly every page (roughly 1.6x to 2.7x more page views than Dec 27, against 1.3x more sessions), so no single page or element is responsible. The cause (a tracking change is suspected) cannot be determined from this data. Bounce rate is 55.6% for Dec 1-27 and 17.0% for Dec 28-31, against 51.9% for the whole month, so read the month figure as a blend of two measurements.
 - **Orders and revenue.** 94 orders have no `transaction_id` and 94 report zero revenue; the matching counts suggest they are the same incomplete events, but that is not confirmed. They are kept as orders with zero revenue. A few purchase sessions (3 of 2,112) share a transaction with another visitor and so are credited to only one.
 - **`first_touch_source` / `first_touch_medium` in `sessions`** come from GA4 `traffic_source` fields, which I believe hold the user's first-touch source, not the session's. Verify before reporting on them.
-- Only one month is loaded, so retention analysis will have a short window.
+- Only one month is loaded, so retention has a short window (28 days at most, and few cohorts at the long end). Retention is "active on exactly day N", not "on or after", and dates are UTC.
 
 ## Run it
 
@@ -203,7 +222,7 @@ Widen the date range with `dbt build --vars '{start_date: "20201101", end_date: 
 analytics/                  dbt project
   models/staging/ga4/       source declaration, stg_events
   models/intermediate/      sessionization, funnel timestamps
-  models/marts/             sessions, funnel_daily, kpi_daily, kpi_daily_changes
+  models/marts/             sessions, funnel_daily, kpi_daily, kpi_daily_changes, customers, retention_cohorts
   analyses/                 validation and exploration queries
   tests/                    singular data tests
 ingest/                     Go tool: replay and check
@@ -214,7 +233,6 @@ docs/                       working notes, decisions, images
 
 ## Roadmap
 
-1. Retention cohorts and a customers table.
-2. Go: a freshness check, and a Cloud Storage landing zone with a `load` command (needs billing for the bucket).
-3. Orchestration (Dagster or Airflow), incremental sessionization that handles sessions crossing batch boundaries, and CI with GitHub Actions.
-4. Find the cause of the Dec 28-29 bounce-rate shift.
+1. Go: a Cloud Storage landing zone with a `load` command (needs billing for the bucket).
+2. Orchestration (Dagster or Airflow), incremental sessionization that handles sessions crossing batch boundaries, and CI with GitHub Actions.
+3. Find the cause of the Dec 28-29 bounce-rate shift.

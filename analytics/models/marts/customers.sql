@@ -7,7 +7,7 @@
 --
 -- purchase_session_count counts sessions with a purchase event. order_count and
 -- revenue_usd come from int_purchases, which collapses duplicate purchase events by
--- transaction_id. Orders with no revenue reported add to order_count but not to revenue.
+-- transaction_id. Orders with zero or null revenue add to order_count but not to revenue.
 
 with s as (
 
@@ -21,7 +21,7 @@ orders as (
         user_pseudo_id,
         count(*)                          as order_count,
         sum(purchase_revenue_usd)         as revenue_usd,
-        countif(purchase_revenue_usd is null) as orders_without_revenue
+        countif(coalesce(purchase_revenue_usd, 0) = 0) as orders_without_revenue
     from {{ ref('int_purchases') }}
     group by user_pseudo_id
 
